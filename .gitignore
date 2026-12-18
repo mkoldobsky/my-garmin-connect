@@ -1,0 +1,11 @@
+# Tokens de Garmin: nunca al repo
+.garminconnect/
+garmin_tokens.json
+*.token
+.env
+.env.*
+
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
