@@ -1,0 +1,4 @@
+.venv
+.localstore
+tests
+__pycache__

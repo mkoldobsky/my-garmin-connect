@@ -35,6 +35,35 @@ En `~/Library/Application Support/Claude/claude_desktop_config.json`:
 }
 ```
 
+## 4. Servidor remoto en Vercel (para usarlo desde el celular / Claude Duet)
+
+`remote.py` expone las mismas herramientas por HTTP en `/mcp`, protegido con OAuth de un solo usuario.
+Los tokens de Garmin se guardan en un Vercel Blob privado y se renuevan solos.
+
+```bash
+vercel deploy --prod                                   # crea el proyecto y despliega
+vercel blob create-store garmin-mcp --access private --yes --environment production
+vercel env add GARMIN_TZ production                    # ej. America/Argentina/Buenos_Aires
+./setup_vercel.sh                                      # secreto OAuth, contraseña de dueño, tokens y redeploy
+```
+
+Después, en Claude: **Configuración → Conectores → Agregar conector personalizado** con la URL
+`https://<tu-proyecto>.vercel.app/mcp`. Claude abre una página donde escribís la contraseña de dueño
+(no la de Garmin).
+
+Mantenimiento:
+
+| Situación | Comando |
+|---|---|
+| Garmin pide login de nuevo | `uv run --script login.py && ./setup_vercel.sh tokens` |
+| Cambiar la contraseña de dueño | `./setup_vercel.sh password` |
+| Desconectar todos los clientes | `./setup_vercel.sh revoke` |
+
+Probar el flujo completo: `uv run python tests/oauth_flow.py https://<tu-proyecto>.vercel.app`
+
+Seguridad: solo se aceptan redirecciones OAuth a claude.ai / claude.com (y localhost); los tokens de
+acceso duran 1 h y los de refresco 30 días; la contraseña incorrecta demora 2 s cada intento.
+
 ## Herramientas
 
 | Herramienta | Qué trae |

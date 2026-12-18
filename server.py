@@ -5,10 +5,11 @@
 #     "mcp>=2.3,<3",
 # ]
 # ///
-"""Servidor MCP local para Garmin Connect.
+"""Herramientas MCP para Garmin Connect.
 
-Lee los tokens guardados por login.py (por defecto en ~/.garminconnect).
-Nunca recibe ni guarda tu contraseña.
+Uso local (stdio): lee los tokens guardados por login.py (por defecto en ~/.garminconnect).
+Uso remoto: remote.py reutiliza estas herramientas y cambia de dónde salen los tokens
+(ver `set_token_backend`). Nunca recibe ni guarda tu contraseña de Garmin.
 """
 
 from __future__ import annotations
@@ -16,8 +17,11 @@ from __future__ import annotations
 import functools
 import json
 import os
-from datetime import date, timedelta
-from typing import Any
+import threading
+import time
+from datetime import date, datetime, timedelta
+from typing import Any, Callable
+from zoneinfo import ZoneInfo
 
 from garminconnect import Garmin
 from mcp.server.mcpserver import MCPServer
@@ -25,9 +29,44 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 TOKENSTORE = os.path.expanduser(os.getenv("GARMINTOKENS", "~/.garminconnect"))
 MAX_SERIES = int(os.getenv("GARMIN_MAX_SERIES", "48"))  # puntos máx. por serie temporal
+CLIENT_MAX_AGE = 30 * 60  # segundos antes de recargar tokens y re-validar la sesión
 
 mcp = MCPServer("garmin")
+TOOLS: list[Callable[..., Any]] = []  # para registrarlas también en el servidor remoto
+
 _client: Garmin | None = None
+_client_loaded_at = 0.0
+_client_lock = threading.Lock()
+_last_saved_tokens: str | None = None
+
+# Backend de tokens: por defecto, archivo local. remote.py lo reemplaza por Vercel Blob.
+_load_tokens: Callable[[], str | None] | None = None
+_save_tokens: Callable[[str], None] | None = None
+
+
+def set_token_backend(load: Callable[[], str | None], save: Callable[[str], None]) -> None:
+    global _load_tokens, _save_tokens
+    _load_tokens, _save_tokens = load, save
+
+
+def _today() -> date:
+    tz = os.getenv("GARMIN_TZ")
+    return datetime.now(ZoneInfo(tz)).date() if tz else date.today()
+
+
+def _persist_if_changed() -> None:
+    """Si Garmin renovó los tokens durante la llamada, guardarlos (solo backend remoto)."""
+    global _last_saved_tokens
+    if _client is None:
+        return
+    current = _client.client.dumps()
+    if current == _last_saved_tokens:
+        return
+    if _save_tokens is not None:
+        _save_tokens(current)
+    elif _last_saved_tokens is not None:  # modo local: actualizar el archivo
+        _client.client.dump(TOKENSTORE)
+    _last_saved_tokens = current
 
 
 def tool(fn):
@@ -40,24 +79,42 @@ def tool(fn):
             raise
         except Exception as e:
             raise ToolError(f"{type(e).__name__}: {e}") from e
+        finally:
+            try:
+                _persist_if_changed()
+            except Exception:
+                pass
+    TOOLS.append(wrapper)
     return mcp.tool()(wrapper)
 
 
 def client() -> Garmin:
-    global _client
-    if _client is None:
-        if not os.path.exists(TOKENSTORE):
-            raise ToolError(
-                f"No hay tokens en {TOKENSTORE}. Corré primero: uv run --script login.py"
-            )
-        g = Garmin()
-        g.login(TOKENSTORE)
-        _client = g
-    return _client
+    global _client, _client_loaded_at, _last_saved_tokens
+    with _client_lock:
+        if _client is not None and time.time() - _client_loaded_at < CLIENT_MAX_AGE:
+            return _client
+        if _load_tokens is not None:
+            tokens = _load_tokens()
+            if not tokens:
+                raise ToolError("No hay tokens de Garmin guardados en el servidor. "
+                                "Corré setup_vercel.sh desde tu Mac para subirlos.")
+            g = Garmin()
+            g.login(tokens)  # acepta el JSON de tokens directamente; renueva si están por vencer
+            _last_saved_tokens = tokens
+        else:
+            if not os.path.exists(TOKENSTORE):
+                raise ToolError(
+                    f"No hay tokens en {TOKENSTORE}. Corré primero: uv run --script login.py"
+                )
+            g = Garmin()
+            g.login(TOKENSTORE)
+            _last_saved_tokens = g.client.dumps()
+        _client, _client_loaded_at = g, time.time()
+        return g
 
 
 def _day(d: str | None) -> str:
-    return d or date.today().isoformat()
+    return d or _today().isoformat()
 
 
 def _shrink(obj: Any) -> Any:
@@ -130,7 +187,7 @@ def get_hrv(day: str | None = None) -> str:
 @tool
 def get_body_battery(start: str | None = None, end: str | None = None) -> str:
     """Body Battery entre start y end (YYYY-MM-DD). Por defecto los últimos 7 días."""
-    end = end or date.today().isoformat()
+    end = end or _today().isoformat()
     start = start or (date.fromisoformat(end) - timedelta(days=6)).isoformat()
     data = client().get_body_battery(start, end) or []
     for d in data:
@@ -170,7 +227,7 @@ def get_training_status(day: str | None = None) -> str:
 @tool
 def get_body_composition(start: str | None = None, end: str | None = None) -> str:
     """Peso y composición corporal entre start y end (YYYY-MM-DD). Por defecto últimos 30 días."""
-    end = end or date.today().isoformat()
+    end = end or _today().isoformat()
     start = start or (date.fromisoformat(end) - timedelta(days=29)).isoformat()
     return _out(client().get_body_composition(start, end))
 
@@ -329,7 +386,7 @@ def get_planned_workouts(start: str | None = None, end: str | None = None,
     de tu entrenador/a), con su estructura y objetivos, y las actividades registradas ese mismo día y
     deporte para comparar plan vs. realizado. Fechas YYYY-MM-DD; por defecto desde hoy hasta 7 días."""
     g = client()
-    start = start or date.today().isoformat()
+    start = start or _today().isoformat()
     end = end or (date.fromisoformat(start) + timedelta(days=6)).isoformat()
     scheduled = g.get_scheduled_workouts_by_period(start, end) or []
 
