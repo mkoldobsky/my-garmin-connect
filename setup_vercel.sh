@@ -5,14 +5,39 @@
 #   ./setup_vercel.sh tokens     -> solo volver a subir los tokens de Garmin
 #   ./setup_vercel.sh password   -> solo cambiar la contraseña de dueño (y redeploy)
 #   ./setup_vercel.sh revoke     -> rotar OAUTH_SECRET: invalida todas las conexiones (y redeploy)
+#
+# Para otro servidor (otra persona), agregá el nombre de su proyecto de Vercel al final:
+#   ./setup_vercel.sh all her-garmin-connect
+# Usa .vercel/<proyecto>.json y guarda sus tokens en ~/.garminconnect-<proyecto>, sin tocar los tuyos.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-TOKENS_FILE="${GARMINTOKENS:-$HOME/.garminconnect}/garmin_tokens.json"
 step="${1:-all}"
+project="${2:-}"
+
+if [[ -n "$project" ]]; then
+  link=".vercel/$project.json"
+  [[ -f "$link" ]] || { echo "No encuentro $link (vínculo del proyecto $project)"; exit 1; }
+  # Estas variables tienen prioridad sobre .vercel/project.json en la CLI de Vercel
+  VERCEL_PROJECT_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["projectId"])' "$link")"
+  VERCEL_ORG_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["orgId"])' "$link")"
+  export VERCEL_PROJECT_ID VERCEL_ORG_ID
+  export GARMINTOKENS="$HOME/.garminconnect-$project"
+else
+  project="my-garmin-connect"
+fi
+TOKENS_FILE="${GARMINTOKENS:-$HOME/.garminconnect}/garmin_tokens.json"
+echo "Proyecto: $project"
+
+garmin_login() {
+  [[ -f "$TOKENS_FILE" ]] && return 0
+  echo "→ Login de Garmin (la cuenta de quien va a usar $project)"
+  uv run -q --script login.py
+}
 
 set_env() {  # set_env NOMBRE VALOR  (producción, marcado como sensible)
-  printf '%s' "$2" | vercel env add "$1" --environment production --sensitive --force >/dev/null 2>&1
+  printf '%s' "$2" | vercel env add "$1" --environment production --sensitive --force >/dev/null 2>&1 \
+    || { echo "  ✗ No pude configurar $1 en Vercel"; exit 1; }
   echo "  ✓ $1 configurado"
 }
 
@@ -53,14 +78,18 @@ PY
 
 deploy() {
   echo "→ Desplegando a producción para aplicar los cambios"
-  vercel deploy --prod --yes >/dev/null 2>&1
-  echo "  ✓ listo: https://my-garmin-connect.vercel.app/mcp"
+  local log; log="$(mktemp)"
+  if ! vercel deploy --prod --yes >"$log" 2>&1; then
+    echo "  ✗ Falló el deploy:"; tail -20 "$log"; rm -f "$log"; exit 1
+  fi
+  rm -f "$log"
+  echo "  ✓ listo: https://$project.vercel.app/mcp"
 }
 
 case "$step" in
-  all)      oauth_secret; owner_password; upload_tokens; deploy ;;
-  tokens)   upload_tokens ;;
+  all)      garmin_login; oauth_secret; owner_password; upload_tokens; deploy ;;
+  tokens)   garmin_login; upload_tokens ;;
   password) owner_password; deploy ;;
   revoke)   oauth_secret; deploy ;;
-  *) echo "Uso: $0 [all|tokens|password|revoke]"; exit 1 ;;
+  *) echo "Uso: $0 [all|tokens|password|revoke] [proyecto]"; exit 1 ;;
 esac

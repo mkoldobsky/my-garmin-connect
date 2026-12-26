@@ -59,6 +59,18 @@ Mantenimiento:
 | Cambiar la contraseña de dueño | `./setup_vercel.sh password` |
 | Desconectar todos los clientes | `./setup_vercel.sh revoke` |
 
+### Un servidor para otra persona
+
+Cada persona tiene su propio proyecto de Vercel, con Blob, contraseña de dueño y tokens separados.
+Con el proyecto creado y su vínculo en `.vercel/<proyecto>.json`:
+
+```bash
+./setup_vercel.sh all <proyecto>
+```
+
+Pide el login de Garmin de esa persona (tokens en `~/.garminconnect-<proyecto>`) y su contraseña de dueño.
+Para renovar el login: `rm -r ~/.garminconnect-<proyecto> && ./setup_vercel.sh tokens <proyecto>`.
+
 Probar el flujo completo: `uv run python tests/oauth_flow.py https://<tu-proyecto>.vercel.app`
 
 Seguridad: solo se aceptan redirecciones OAuth a claude.ai / claude.com (y localhost); los tokens de
